@@ -30,13 +30,15 @@ enum {
     K_SWING,
     K_SUM2,
     K_APPLY,
+    K_MOVEMENT,
     K_COUNT
 };
 
 static const char *const kernel_names[K_COUNT] = {
     "bbox_partial", "bbox_final", "morton",   "sort_hist", "sort_scan",
     "sort_scatter", "gather",     "tree",     "aggregate", "finalize",
-    "repulse",      "attract",    "swing",    "sum2",      "apply"};
+    "repulse",      "attract",    "swing",    "sum2",      "apply",
+    "movement"};
 
 enum {
     M_POS,
@@ -57,7 +59,6 @@ enum {
     M_KEY_B,
     M_IDX_B,
     M_HIST,
-    M_DIGIT_TOTAL,
     M_PSORT,
     M_CHILD,
     M_RANGE,
@@ -115,6 +116,20 @@ static void arg_mem(session *s, int k, cl_uint idx, int m)
                                      &s->mem[m]);
 }
 
+/* Must match the definitions in pipeline.cl. */
+#define SORT_WG 128
+#define SORT_TILE 2048
+
+/* Run a kernel over `groups` work groups of SORT_WG work items. */
+static void run_groups(session *s, int k, size_t groups)
+{
+    const size_t local = SORT_WG;
+    const size_t global = groups * SORT_WG;
+    if (!s->err)
+        s->err = s->cl->EnqueueNDRangeKernel(s->queue, s->kernel[k], 1, NULL,
+                                             &global, &local, 0, NULL, NULL);
+}
+
 /* Run a kernel over `count` work items. */
 static void run(session *s, int k, size_t count)
 {
@@ -161,7 +176,7 @@ static void lap(session *s, double *t0, double *slot)
     *t0 = t1;
 }
 
-int fa2_full_run(const fa2_full_params *p, double *pos, double *times)
+int fa2_full_run(fa2_full_params *p, double *pos, double *times)
 {
     const int n = p->n;
     const size_t nn = (size_t) n;
@@ -196,6 +211,8 @@ int fa2_full_run(const fa2_full_params *p, double *pos, double *times)
     if (B > 16384) B = 16384;
     const int S = (n + B - 1) / B;
     B = (n + S - 1) / S;
+    /* Tiles of the radix sort */
+    const int SB = (n + SORT_TILE - 1) / SORT_TILE;
 
     for (int k = 0; k < K_COUNT; k++) {
         cl_int err = CL_SUCCESS;
@@ -224,8 +241,7 @@ int fa2_full_run(const fa2_full_params *p, double *pos, double *times)
     make_buffer(&s, context, M_IDX_A, nn * sizeof(cl_uint));
     make_buffer(&s, context, M_KEY_B, nn * sizeof(cl_uint));
     make_buffer(&s, context, M_IDX_B, nn * sizeof(cl_uint));
-    make_buffer(&s, context, M_HIST, 256 * (size_t) B * sizeof(cl_uint));
-    make_buffer(&s, context, M_DIGIT_TOTAL, 256 * sizeof(cl_uint));
+    make_buffer(&s, context, M_HIST, 16 * (size_t) SB * sizeof(cl_uint));
     make_buffer(&s, context, M_PSORT, 4 * nn * rs);
     make_buffer(&s, context, M_CHILD, 2 * (nn - 1) * sizeof(int));
     make_buffer(&s, context, M_RANGE, 2 * (nn - 1) * sizeof(int));
@@ -242,6 +258,7 @@ int fa2_full_run(const fa2_full_params *p, double *pos, double *times)
      * and interleaved on the device. */
     {
         size_t len = 2 * nn > ninc ? 2 * nn : ninc;
+        if (len < 4 * (size_t) B) len = 4 * (size_t) B;
         work = (double *) malloc(len * sizeof(double));
         if (!work) {
             fa2_gpu_set_message("out of memory");
@@ -303,19 +320,15 @@ int fa2_full_run(const fa2_full_params *p, double *pos, double *times)
     arg_mem(&s, K_MORTON, 4, M_IDX_A);
 
     arg_int(&s, K_SORT_HIST, 0, n);
-    arg_int(&s, K_SORT_HIST, 1, S);
-    arg_int(&s, K_SORT_HIST, 2, B);
-    arg_mem(&s, K_SORT_HIST, 5, M_HIST);
+    arg_int(&s, K_SORT_HIST, 1, SB);
+    arg_mem(&s, K_SORT_HIST, 4, M_HIST);
 
-    arg_int(&s, K_SORT_SCAN, 0, B);
+    arg_int(&s, K_SORT_SCAN, 0, 16 * SB);
     arg_mem(&s, K_SORT_SCAN, 1, M_HIST);
-    arg_mem(&s, K_SORT_SCAN, 2, M_DIGIT_TOTAL);
 
     arg_int(&s, K_SORT_SCATTER, 0, n);
-    arg_int(&s, K_SORT_SCATTER, 1, S);
-    arg_int(&s, K_SORT_SCATTER, 2, B);
-    arg_mem(&s, K_SORT_SCATTER, 6, M_HIST);
-    arg_mem(&s, K_SORT_SCATTER, 7, M_DIGIT_TOTAL);
+    arg_int(&s, K_SORT_SCATTER, 1, SB);
+    arg_mem(&s, K_SORT_SCATTER, 5, M_HIST);
 
     /* After the four passes of the sort, the result is in the A buffers. */
     arg_int(&s, K_GATHER, 0, n);
@@ -343,6 +356,7 @@ int fa2_full_run(const fa2_full_params *p, double *pos, double *times)
     arg_int(&s, K_FINALIZE, 0, n);
     arg_mem(&s, K_FINALIZE, 1, M_ND);
     arg_mem(&s, K_FINALIZE, 2, M_NI);
+    arg_mem(&s, K_FINALIZE, 3, M_VISITS);
 
     arg_int(&s, K_REPULSE, 0, n);
     arg_real(&s, K_REPULSE, 1, p->scaling);
@@ -390,6 +404,12 @@ int fa2_full_run(const fa2_full_params *p, double *pos, double *times)
     arg_mem(&s, K_APPLY, 6, M_SW);
     arg_mem(&s, K_APPLY, 7, M_FIXED);
     arg_mem(&s, K_APPLY, 8, M_POS);
+
+    arg_int(&s, K_MOVEMENT, 0, n);
+    arg_int(&s, K_MOVEMENT, 1, S);
+    arg_mem(&s, K_MOVEMENT, 2, M_SW);
+    arg_mem(&s, K_MOVEMENT, 3, M_POS);
+    arg_mem(&s, K_MOVEMENT, 4, M_PARTIAL);
     if (s.err) {
         fa2_gpu_set_error("could not set up the OpenCL kernels", s.err);
         goto done;
@@ -397,6 +417,7 @@ int fa2_full_run(const fa2_full_params *p, double *pos, double *times)
 
     double speed = 1.0, speed_efficiency = 1.0;
     double work_done = 0.0;
+    int done_iterations = p->iterations;
     const double start = fa2_now();
     double t0 = start;
 
@@ -410,34 +431,38 @@ int fa2_full_run(const fa2_full_params *p, double *pos, double *times)
             }
         }
 
-        /* 1-2. Bounding box and Morton codes */
-        run(&s, K_BBOX_PARTIAL, (size_t) B);
-        run(&s, K_BBOX_FINAL, 1);
-        run(&s, K_MORTON, nn);
-        if (p->profile) lap(&s, &t0, &times[FA2_FULL_T_CODES]);
+        if (it % p->rebuild == 0) {
+            /* 1-2. Bounding box and Morton codes */
+            run(&s, K_BBOX_PARTIAL, (size_t) B);
+            run(&s, K_BBOX_FINAL, 1);
+            run(&s, K_MORTON, nn);
+            if (p->profile) lap(&s, &t0, &times[FA2_FULL_T_CODES]);
 
-        /* 3. Sort, alternating between the A and B buffers */
-        for (int pass = 0; pass < 4; pass++) {
-            const int key_in = pass % 2 ? M_KEY_B : M_KEY_A;
-            const int idx_in = pass % 2 ? M_IDX_B : M_IDX_A;
-            const int key_out = pass % 2 ? M_KEY_A : M_KEY_B;
-            const int idx_out = pass % 2 ? M_IDX_A : M_IDX_B;
-            arg_int(&s, K_SORT_HIST, 3, 8 * pass);
-            arg_mem(&s, K_SORT_HIST, 4, key_in);
-            run(&s, K_SORT_HIST, (size_t) B);
-            run(&s, K_SORT_SCAN, 256);
-            arg_int(&s, K_SORT_SCATTER, 3, 8 * pass);
-            arg_mem(&s, K_SORT_SCATTER, 4, key_in);
-            arg_mem(&s, K_SORT_SCATTER, 5, idx_in);
-            arg_mem(&s, K_SORT_SCATTER, 8, key_out);
-            arg_mem(&s, K_SORT_SCATTER, 9, idx_out);
-            run(&s, K_SORT_SCATTER, (size_t) B);
+            /* 3. Sort, alternating between the A and B buffers: after the
+             *    eight passes, the result is back in the A buffers. */
+            for (int pass = 0; pass < 8; pass++) {
+                const int key_in = pass % 2 ? M_KEY_B : M_KEY_A;
+                const int idx_in = pass % 2 ? M_IDX_B : M_IDX_A;
+                const int key_out = pass % 2 ? M_KEY_A : M_KEY_B;
+                const int idx_out = pass % 2 ? M_IDX_A : M_IDX_B;
+                arg_int(&s, K_SORT_HIST, 2, 4 * pass);
+                arg_mem(&s, K_SORT_HIST, 3, key_in);
+                run_groups(&s, K_SORT_HIST, (size_t) SB);
+                run_groups(&s, K_SORT_SCAN, 1);
+                arg_int(&s, K_SORT_SCATTER, 2, 4 * pass);
+                arg_mem(&s, K_SORT_SCATTER, 3, key_in);
+                arg_mem(&s, K_SORT_SCATTER, 4, idx_in);
+                arg_mem(&s, K_SORT_SCATTER, 6, key_out);
+                arg_mem(&s, K_SORT_SCATTER, 7, idx_out);
+                run_groups(&s, K_SORT_SCATTER, (size_t) SB);
+            }
+            if (p->profile) lap(&s, &t0, &times[FA2_FULL_T_SORT]);
+
+            run(&s, K_TREE, nn - 1);
         }
-        if (p->profile) lap(&s, &t0, &times[FA2_FULL_T_SORT]);
 
-        /* 4. Tree */
+        /* 4. Mass, centre and bounding box of every region */
         run(&s, K_GATHER, nn);
-        run(&s, K_TREE, nn - 1);
         run(&s, K_AGGREGATE, nn);
         run(&s, K_FINALIZE, nn - 1);
         if (p->profile) lap(&s, &t0, &times[FA2_FULL_T_TREE]);
@@ -496,6 +521,26 @@ int fa2_full_run(const fa2_full_params *p, double *pos, double *times)
         arg_real(&s, K_APPLY, 1, speed);
         run(&s, K_APPLY, nn);
         if (p->profile) lap(&s, &t0, &times[FA2_FULL_T_MOVE]);
+
+        /* 9. Automatic stopping */
+        if (p->stop && (it + 1) % FA2_CHECK_EVERY == 0) {
+            run(&s, K_MOVEMENT, (size_t) B);
+            if (!s.err)
+                s.err = s.cl->EnqueueReadBuffer(s.queue, s.mem[M_PARTIAL],
+                                                CL_TRUE, 0, 4 * (size_t) B * rs,
+                                                work, 0, NULL, NULL);
+            if (s.err) break;
+            double sum[4] = {0.0, 0.0, 0.0, 0.0};
+            for (int b = 0; b < B; b++)
+                for (int j = 0; j < 4; j++)
+                    sum[j] += s.use_double ? work[4 * b + j]
+                                           : (double) ((float *) work)[4 * b + j];
+            if (fa2_stop_check(p->stop, fa2_movement(n, sum[0], sum[1], sum[2],
+                                                     sum[3]))) {
+                done_iterations = it + 1;
+                break;
+            }
+        }
     }
     if (s.err) {
         fa2_gpu_set_error("the computation on the GPU failed", s.err);
@@ -522,6 +567,7 @@ int fa2_full_run(const fa2_full_params *p, double *pos, double *times)
         }
     }
     times[FA2_FULL_T_TOTAL] = fa2_now() - start;
+    p->iterations_done = done_iterations;
     status = 0;
 
 done:

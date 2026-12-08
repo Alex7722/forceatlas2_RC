@@ -108,6 +108,22 @@ graph %>%
   forceatlas2(init = c("x", "y"), fixed = "pinned")
 ```
 
+## Communities, and knowing when to stop
+
+For graphs with communities, LinLog mode separates them far more clearly than
+the default mode, which tends to show large graphs as one dense disc. Rather
+than guessing the number of iterations, let the layout stop once it has
+settled:
+
+```r
+graph <- graph %>%
+  forceatlas2(linlog = TRUE, iterations = 3000, stop_tolerance = 0.001)
+```
+
+`iterations` is then a maximum. `layout_forceatlas2()` and the other
+`layout_*()` functions return the number of iterations run as
+`attr(xy, "iterations")`.
+
 ## Using a graphics card
 
 `forceatlas2_gpu()` and `layout_forceatlas2_gpu()` take the same arguments and

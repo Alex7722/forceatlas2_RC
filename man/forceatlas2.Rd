@@ -25,6 +25,7 @@ forceatlas2(
   barnes_hut = NULL,
   theta = 1.2,
   threads = 1,
+  stop_tolerance = NULL,
   coords = c("x", "y")
 )
 
@@ -47,7 +48,8 @@ layout_forceatlas2(
   jitter_tolerance = 1,
   barnes_hut = NULL,
   theta = 1.2,
-  threads = 1
+  threads = 1,
+  stop_tolerance = NULL
 )
 }
 \arguments{
@@ -67,8 +69,11 @@ centre, which keeps disconnected components from drifting away.}
 centre, which gives much more compact layouts.}
 
 \item{linlog}{If \code{TRUE}, use a logarithmic attraction force (Noack's LinLog
-energy model), which makes clusters tighter. The layout is then much
-smaller: you will usually want to change \code{scaling_ratio} as well.}
+energy model), which separates communities much more clearly. The layout
+is then much larger than in the default mode. When the layout starts from
+random positions (\code{init = NULL}), its first 30 iterations use the usual
+linear attraction, which groups neighbouring nodes much faster: LinLog
+then needs about half as many iterations.}
 
 \item{dissuade_hubs}{If \code{TRUE}, the attraction along an edge is divided by
 the mass of its source node, which pushes hubs to the periphery and
@@ -118,9 +123,14 @@ nodes, as Gephi does.}
 \item{theta}{Precision of the Barnes-Hut approximation: smaller values are
 more precise and slower.}
 
-\item{threads}{Number of threads to use for the repulsion. This has no
-effect if the package was compiled without OpenMP support (the default
-toolchain on macOS), in which case a single thread is used.}
+\item{threads}{Number of threads to use. This has no effect if the
+package was compiled without OpenMP support (the default toolchain on
+macOS), in which case a single thread is used.}
+
+\item{stop_tolerance}{\code{NULL} (the default) to run all the \code{iterations}, or a
+positive number to stop as soon as the layout has settled, \code{iterations}
+being then a maximum: see "Stopping automatically" below. 0.001 is a
+good value.}
 
 \item{coords}{Names of the two node columns in which \code{forceatlas2()}
 stores the coordinates.}
@@ -191,6 +201,19 @@ The initial positions are drawn at random with R's random number generator
 unless \code{init} is given: call \code{\link[=set.seed]{set.seed()}} beforehand to obtain reproducible
 layouts. For a given starting point, the result is deterministic and does
 not depend on the number of threads.
+
+\strong{Stopping automatically.} By default, all the \code{iterations} are run. With
+\code{stop_tolerance}, \code{iterations} becomes a maximum: every 10 iterations, the
+movement of the last iteration is measured (the root mean square
+displacement of the nodes, relative to the size of the layout, i.e. the
+root mean square distance of the nodes to their centre), and the layout
+stops once it has been below \code{stop_tolerance} three times in a row.
+\code{stop_tolerance = 0.001} gives a settled layout (communities no longer
+improve much) and is a good default; use 0.0005 for a more polished one.
+The matrix returned by the \verb{layout_*()} functions then has two attributes:
+\code{"iterations"}, the number of iterations run, and \code{"movement"}, the
+movement measured every 10 iterations. Stopping does not change the
+computation: the result is the one that \code{iterations = attr(xy, "iterations")} gives.
 }
 \examples{
 g <- igraph::sample_islands(4, 15, 0.5, 2)
@@ -201,8 +224,10 @@ xy <- layout_forceatlas2(g)
 head(xy)
 plot(g, layout = xy, vertex.size = 6, vertex.label = NA)
 
-# Tighter clusters
-xy <- layout_forceatlas2(g, linlog = TRUE, gravity = 0.1)
+# Communities more clearly separated, stopping once the layout has settled
+xy <- layout_forceatlas2(g, iterations = 3000, linlog = TRUE,
+                         stop_tolerance = 0.001)
+attr(xy, "iterations")
 
 if (requireNamespace("tidygraph", quietly = TRUE)) {
   # Coordinates added to the node table of a tidy graph

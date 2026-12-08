@@ -85,7 +85,7 @@ forceatlas2_large <- function(graph, iterations = 1000, scaling_ratio = NULL,
                               normalize_weights = FALSE,
                               invert_weights = FALSE, init = NULL,
                               fixed = NULL, jitter_tolerance = 1, theta = 1.2,
-                              device = NULL,
+                              stop_tolerance = NULL, device = NULL,
                               precision = c("single", "double"),
                               coords = c("x", "y")) {
   coords <- check_coords(coords)
@@ -97,7 +97,7 @@ forceatlas2_large <- function(graph, iterations = 1000, scaling_ratio = NULL,
     edge_weight_influence = edge_weight_influence,
     normalize_weights = normalize_weights, invert_weights = invert_weights,
     init = init, fixed = fixed, jitter_tolerance = jitter_tolerance,
-    theta = theta, device = device, precision = precision
+    theta = theta, stop_tolerance = stop_tolerance, device = device, precision = precision
   )
   set_coords(graph, xy, coords)
 }
@@ -113,7 +113,8 @@ layout_forceatlas2_large <- function(graph, iterations = 1000,
                                      normalize_weights = FALSE,
                                      invert_weights = FALSE, init = NULL,
                                      fixed = NULL, jitter_tolerance = 1,
-                                     theta = 1.2, device = NULL,
+                                     theta = 1.2, stop_tolerance = NULL,
+                                     device = NULL,
                                      precision = c("single", "double")) {
   precision <- match.arg(precision)
   fa2_layout(
@@ -124,7 +125,7 @@ layout_forceatlas2_large <- function(graph, iterations = 1000,
     edge_weight_influence = edge_weight_influence,
     normalize_weights = normalize_weights, invert_weights = invert_weights,
     init = init, fixed = fixed, jitter_tolerance = jitter_tolerance,
-    barnes_hut = TRUE, theta = theta,
+    barnes_hut = TRUE, theta = theta, stop_tolerance = stop_tolerance,
     gpu = list(device = device, precision = precision, full = TRUE)
   )
 }

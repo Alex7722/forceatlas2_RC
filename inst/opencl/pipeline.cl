@@ -7,15 +7,24 @@
  *   1. bbox_partial, bbox_final   bounding box of the nodes
  *   2. morton                     Morton code of each node (16 bits per axis)
  *   3. sort_hist, sort_scan,      radix sort of the nodes by Morton code,
- *      sort_scatter               four passes of 8 bits
+ *      sort_scatter               eight passes of 4 bits
  *   4. gather, tree, aggregate,   binary radix tree over the sorted nodes
  *      finalize                   (Karras 2012), with the mass, the centre of
  *                                 mass and the bounding box of every region
+ *
+ * Steps 1 to 3 and the kernel `tree` are only run when the tree is rebuilt,
+ * which is not done at every iteration: in between, the same tree (the same
+ * grouping of the nodes) is refitted to the new positions by gather,
+ * aggregate and finalize. The approximation stays controlled since the size
+ * of each region is computed from the actual positions of its nodes; a stale
+ * grouping only makes the traversal open more regions.
  *   5. repulse                    Barnes-Hut repulsion: one traversal of the
  *                                 tree per node
  *   6. attract                    gravity, and attraction along the edges
  *   7. swing, sum2                swinging and traction of the nodes
  *   8. apply                      displacement of the nodes
+ *   9. movement                   every few iterations, for the automatic
+ *                                 stopping
  *
  * Arrays indexed by node hold the nodes in their original order; `psort`
  * holds them in the order of the tree. Several kernels process the nodes by
@@ -130,58 +139,122 @@ __kernel void morton(const int n, __global const real *pos,
 }
 
 /* ------------------------------------------------------------------------ */
-/* 3. Radix sort (one pass sorts on the 8 bits starting at `shift`)         */
+/* 3. Radix sort: eight stable passes of 4 bits                             */
 /* ------------------------------------------------------------------------ */
 
-/* hist[d * B + b]: number of keys of block b whose digit is d. */
-__kernel void sort_hist(const int n, const int S, const int B, const int shift,
+/* The keys are processed by tiles of SORT_TILE consecutive keys, one work
+ * group of SORT_WG work items per tile; work item t handles the SORT_ITEMS
+ * consecutive keys starting at t * SORT_ITEMS in the tile. The counts are
+ * kept in local memory, digit-major: cnt[d * SORT_WG + t] is the number of
+ * keys of work item t whose digit is d. Ordering the keys by (digit, work
+ * item, position) keeps the sort stable. */
+#define SORT_WG 128
+#define SORT_ITEMS 16
+#define SORT_TILE (SORT_WG * SORT_ITEMS)
+#define SORT_DIGITS 16
+
+void tile_counts(const int n, const int shift, __global const uint *key,
+                 __local uint *cnt)
+{
+    const int t = (int) get_local_id(0);
+    const int lo = (int) get_group_id(0) * SORT_TILE + t * SORT_ITEMS;
+    const int hi = min(n, lo + SORT_ITEMS);
+    uint c[SORT_DIGITS];
+    for (int d = 0; d < SORT_DIGITS; d++) c[d] = 0;
+    for (int i = lo; i < hi; i++) c[(key[i] >> shift) & 15u]++;
+    for (int d = 0; d < SORT_DIGITS; d++) cnt[d * SORT_WG + t] = c[d];
+    barrier(CLK_LOCAL_MEM_FENCE);
+}
+
+/* hist[d * B + b]: number of keys of tile b whose digit is d. */
+__kernel void sort_hist(const int n, const int B, const int shift,
                         __global const uint *key, __global uint *hist)
 {
-    const int b = (int) get_global_id(0);
-    const int lo = b * S;
-    const int hi = min(n, lo + S);
-    if (b >= B) return;
-    uint h[256];
-    for (int d = 0; d < 256; d++) h[d] = 0;
-    for (int i = lo; i < hi; i++) h[(key[i] >> shift) & 255u]++;
-    for (int d = 0; d < 256; d++) hist[d * B + b] = h[d];
-}
-
-/* For each digit d: hist[d * B + b] becomes the number of keys with digit d
- * in the blocks before b, and total[d] the number of keys with digit d. */
-__kernel void sort_scan(const int B, __global uint *hist, __global uint *total)
-{
-    const int d = (int) get_global_id(0);
-    if (d >= 256) return;
-    uint sum = 0;
-    for (int b = 0; b < B; b++) {
-        const uint count = hist[d * B + b];
-        hist[d * B + b] = sum;
-        sum += count;
+    __local uint cnt[SORT_DIGITS * SORT_WG];
+    tile_counts(n, shift, key, cnt);
+    const int t = (int) get_local_id(0);
+    if (t < SORT_DIGITS) {
+        uint sum = 0;
+        for (int u = 0; u < SORT_WG; u++) sum += cnt[t * SORT_WG + u];
+        hist[t * B + (int) get_group_id(0)] = sum;
     }
-    total[d] = sum;
 }
 
-__kernel void sort_scatter(const int n, const int S, const int B,
-                           const int shift, __global const uint *key,
-                           __global const uint *idx,
-                           __global const uint *hist,
-                           __global const uint *total, __global uint *key_out,
+/* Exclusive prefix sum of hist (length L), in place, by a single work group.
+ * As hist is digit-major, hist[d * B + b] becomes the position in the sorted
+ * output of the first key of tile b whose digit is d. */
+__kernel void sort_scan(const int L, __global uint *hist)
+{
+    __local uint part[SORT_WG];
+    const int t = (int) get_local_id(0);
+    const int chunk = (L + SORT_WG - 1) / SORT_WG;
+    const int lo = min(L, t * chunk);
+    const int hi = min(L, lo + chunk);
+    uint sum = 0;
+    for (int i = lo; i < hi; i++) sum += hist[i];
+    part[t] = sum;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    if (t == 0) {
+        uint run = 0;
+        for (int u = 0; u < SORT_WG; u++) {
+            const uint v = part[u];
+            part[u] = run;
+            run += v;
+        }
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    uint run = part[t];
+    for (int i = lo; i < hi; i++) {
+        const uint v = hist[i];
+        hist[i] = run;
+        run += v;
+    }
+}
+
+__kernel void sort_scatter(const int n, const int B, const int shift,
+                           __global const uint *key, __global const uint *idx,
+                           __global const uint *hist, __global uint *key_out,
                            __global uint *idx_out)
 {
-    const int b = (int) get_global_id(0);
-    const int lo = b * S;
-    const int hi = min(n, lo + S);
-    if (b >= B) return;
-    uint offset[256];
-    uint base = 0;
-    for (int d = 0; d < 256; d++) {
-        offset[d] = base + hist[d * B + b];
-        base += total[d];
+    __local uint cnt[SORT_DIGITS * SORT_WG];
+    __local uint part[SORT_WG];
+    tile_counts(n, shift, key, cnt);
+    const int t = (int) get_local_id(0);
+    const int b = (int) get_group_id(0);
+
+    /* Exclusive prefix sum of cnt, digit-major; work item t handles the
+     * entries t * SORT_DIGITS .. t * SORT_DIGITS + SORT_DIGITS - 1. */
+    uint sum = 0;
+    for (int e = t * SORT_DIGITS; e < (t + 1) * SORT_DIGITS; e++) sum += cnt[e];
+    part[t] = sum;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    if (t == 0) {
+        uint run = 0;
+        for (int u = 0; u < SORT_WG; u++) {
+            const uint v = part[u];
+            part[u] = run;
+            run += v;
+        }
     }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    uint run = part[t];
+    for (int e = t * SORT_DIGITS; e < (t + 1) * SORT_DIGITS; e++) {
+        const uint v = cnt[e];
+        cnt[e] = run;
+        run += v;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    /* Where the keys of this work item go: after the keys of the same digit
+     * in the previous tiles and in the previous work items of this tile. */
+    uint pos[SORT_DIGITS];
+    for (int d = 0; d < SORT_DIGITS; d++)
+        pos[d] = hist[d * B + b] + cnt[d * SORT_WG + t] - cnt[d * SORT_WG];
+    const int lo = b * SORT_TILE + t * SORT_ITEMS;
+    const int hi = min(n, lo + SORT_ITEMS);
     for (int i = lo; i < hi; i++) {
         const uint k = key[i];
-        const uint p = offset[(k >> shift) & 255u]++;
+        const uint p = pos[(k >> shift) & 15u]++;
         key_out[p] = k;
         idx_out[p] = idx[i];
     }
@@ -309,10 +382,12 @@ __kernel void aggregate(const int n, __global const real *psort,
  * makes a given theta about as precise as it is with the regions of Gephi
  * (whose size is twice the largest distance between the centre of mass and a
  * node, i.e. between one and two diagonals). */
-__kernel void finalize(const int n, __global const real *nd, __global real *ni)
+__kernel void finalize(const int n, __global const real *nd, __global real *ni,
+                       __global int *visits)
 {
     const int r = (int) get_global_id(0);
     if (r >= n - 1) return;
+    visits[r] = 0; /* ready for the next call of aggregate */
     const real m = nd[8 * r + 4];
     const real w = nd[8 * r + 2] - nd[8 * r];
     const real h = nd[8 * r + 3] - nd[8 * r + 1];
@@ -479,7 +554,7 @@ __kernel void sum2(const int B, __global const real *partial,
 
 __kernel void apply(const int n, const real speed, const int adjust,
                     const int use_fixed, __global const real *f,
-                    __global real *f_old, __global const real *sw,
+                    __global real *f_old, __global real *sw,
                     __global const uchar *fixed, __global real *pos)
 {
     const int i = (int) get_global_id(0);
@@ -487,7 +562,10 @@ __kernel void apply(const int n, const real speed, const int adjust,
     const real fx = f[2 * i], fy = f[2 * i + 1];
     f_old[2 * i] = fx;
     f_old[2 * i + 1] = fy;
-    if (use_fixed && fixed[i]) return;
+    if (use_fixed && fixed[i]) {
+        sw[i] = (real) 0;
+        return;
+    }
 
     real factor;
     if (adjust) {
@@ -501,6 +579,32 @@ __kernel void apply(const int n, const real speed, const int adjust,
     } else {
         factor = speed / ((real) 1 + sqrt(speed * sw[i]));
     }
-    pos[2 * i] += fx * factor;
-    pos[2 * i + 1] += fy * factor;
+    const real mx = fx * factor, my = fy * factor;
+    pos[2 * i] += mx;
+    pos[2 * i + 1] += my;
+    sw[i] = mx * mx + my * my; /* the squared displacement, for `movement` */
+}
+
+/* For the automatic stopping: per block of S nodes, the sums of the squared
+ * displacements of the last iteration (left in sw by `apply`), of the
+ * coordinates, and of their squares. */
+__kernel void movement(const int n, const int S, __global const real *sw,
+                       __global const real *pos, __global real *partial)
+{
+    const int b = (int) get_global_id(0);
+    const int lo = b * S;
+    const int hi = min(n, lo + S);
+    if (lo >= n) return;
+    real sm = (real) 0, sx = (real) 0, sy = (real) 0, sq = (real) 0;
+    for (int i = lo; i < hi; i++) {
+        const real x = pos[2 * i], y = pos[2 * i + 1];
+        sm += sw[i];
+        sx += x;
+        sy += y;
+        sq += x * x + y * y;
+    }
+    partial[4 * b] = sm;
+    partial[4 * b + 1] = sx;
+    partial[4 * b + 2] = sy;
+    partial[4 * b + 3] = sq;
 }

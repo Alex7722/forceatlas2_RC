@@ -484,6 +484,33 @@ void fa2_update_speed(int n, double total_swinging, double total_traction,
     *speed_efficiency_ = speed_efficiency;
 }
 
+double fa2_movement(double n, double sm, double sx, double sy, double sq)
+{
+    const double mx = sx / n, my = sy / n;
+    const double spread2 = sq / n - mx * mx - my * my;
+    if (!(spread2 > 0)) return sm > 0 ? R_PosInf : 0.0;
+    return sqrt(sm / n) / sqrt(spread2);
+}
+
+/* Attributes "iterations" (the number of iterations run) and "movement" (the
+ * movement at each check) of the result. */
+static void set_convergence(SEXP ans, int iterations, const fa2_stop *st)
+{
+    SEXP mv = PROTECT(allocVector(REALSXP, st->nchecks));
+    for (int i = 0; i < st->nchecks; i++) REAL(mv)[i] = st->history[i];
+    setAttrib(ans, install("movement"), mv);
+    setAttrib(ans, install("iterations"), ScalarInteger(iterations));
+    UNPROTECT(1);
+}
+
+int fa2_stop_check(fa2_stop *st, double movement)
+{
+    if (st->history) st->history[st->nchecks] = movement;
+    st->nchecks++;
+    st->below = movement < st->tol ? st->below + 1 : 0;
+    return st->tol > 0 && st->below >= FA2_PATIENCE;
+}
+
 /* ------------------------------------------------------------------------ */
 /* Entry point                                                              */
 /* ------------------------------------------------------------------------ */
@@ -496,7 +523,7 @@ void fa2_update_speed(int n, double total_swinging, double total_traction,
  * size_       node radii (length n)
  * fixed_      logical vector (length n), TRUE for nodes that must not move
  * iter_       number of iterations
- * dpar_       c(scaling, gravity, jitter tolerance, theta)
+ * dpar_       c(scaling, gravity, jitter tolerance, theta, stop tolerance)
  * flags_      c(strong gravity, linlog, outbound distribution, adjust sizes,
  *               Barnes-Hut)
  * threads_    number of OpenMP threads
@@ -536,7 +563,7 @@ SEXP C_forceatlas2(SEXP n_, SEXP from_, SEXP to_, SEXP w_, SEXP pos_,
     if (!isReal(size_) || LENGTH(size_) != n) error("invalid node sizes");
     if (!isLogical(fixed_) || LENGTH(fixed_) != n)
         error("invalid 'fixed' vector");
-    if (!isReal(dpar_) || LENGTH(dpar_) != 4) error("invalid parameters");
+    if (!isReal(dpar_) || LENGTH(dpar_) != 5) error("invalid parameters");
     if (!isLogical(flags_) || LENGTH(flags_) != 5) error("invalid flags");
     if (iterations == NA_INTEGER || iterations < 0)
         error("invalid number of iterations");
@@ -573,6 +600,12 @@ SEXP C_forceatlas2(SEXP n_, SEXP from_, SEXP to_, SEXP w_, SEXP pos_,
     s.gravity = REAL(dpar_)[1];
     const double jitter_tolerance = REAL(dpar_)[2];
     s.theta = REAL(dpar_)[3];
+    fa2_stop stop;
+    memset(&stop, 0, sizeof(stop));
+    stop.tol = REAL(dpar_)[4];
+    stop.history = (double *) R_alloc(iterations / FA2_CHECK_EVERY + 1,
+                                      sizeof(double));
+    int iterations_done = iterations;
     s.strong = LOGICAL(flags_)[0];
     s.linlog = LOGICAL(flags_)[1];
     s.outbound = LOGICAL(flags_)[2];
@@ -603,6 +636,7 @@ SEXP C_forceatlas2(SEXP n_, SEXP from_, SEXP to_, SEXP w_, SEXP pos_,
     mean_mass /= n;
     double *swinging = (double *) R_alloc(n, sizeof(double));
     double *traction = (double *) R_alloc(n, sizeof(double));
+    double *moved = (double *) R_alloc(n, sizeof(double));
 
     /* With several threads, the attraction is computed node by node, which
      * needs the list of the edges of each node (self-loops have no effect). */
@@ -782,7 +816,10 @@ SEXP C_forceatlas2(SEXP n_, SEXP from_, SEXP to_, SEXP w_, SEXP pos_,
 #pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
         for (int i = 0; i < n; i++) {
-            if (fixed[i]) continue;
+            if (fixed[i]) {
+                moved[i] = 0.0;
+                continue;
+            }
             double factor;
             if (s.adjust) {
                 /* With overlap prevention the swinging measure is less
@@ -797,8 +834,25 @@ SEXP C_forceatlas2(SEXP n_, SEXP from_, SEXP to_, SEXP w_, SEXP pos_,
             } else {
                 factor = speed / (1.0 + sqrt(speed * swinging[i]));
             }
-            s.x[i] += s.dx[i] * factor;
-            s.y[i] += s.dy[i] * factor;
+            const double mx = s.dx[i] * factor, my = s.dy[i] * factor;
+            s.x[i] += mx;
+            s.y[i] += my;
+            moved[i] = mx * mx + my * my;
+        }
+
+        /* Automatic stopping */
+        if ((it + 1) % FA2_CHECK_EVERY == 0) {
+            double sm = 0.0, sx = 0.0, sy = 0.0, sq = 0.0;
+            for (int i = 0; i < n; i++) {
+                sm += moved[i];
+                sx += s.x[i];
+                sy += s.y[i];
+                sq += s.x[i] * s.x[i] + s.y[i] * s.y[i];
+            }
+            if (fa2_stop_check(&stop, fa2_movement(n, sm, sx, sy, sq))) {
+                iterations_done = it + 1;
+                break;
+            }
         }
     }
 
@@ -821,6 +875,7 @@ SEXP C_forceatlas2(SEXP n_, SEXP from_, SEXP to_, SEXP w_, SEXP pos_,
     REAL(times)[6] = REAL(times)[0] - time_tree - time_repulsion;
     setAttrib(times, R_NamesSymbol, names);
     setAttrib(ans, install("timings"), times);
+    set_convergence(ans, iterations_done, &stop);
 
     UNPROTECT(3);
     return ans;
@@ -829,7 +884,7 @@ SEXP C_forceatlas2(SEXP n_, SEXP from_, SEXP to_, SEXP w_, SEXP pos_,
 /*
  * The all-GPU layout. The arguments are those of C_forceatlas2, except:
  * flags_      c(strong gravity, linlog, outbound distribution, adjust sizes)
- * gpu_        c(device, double precision, profile)
+ * gpu_        c(device, double precision, profile, tree rebuild interval)
  * source_     source of the OpenCL kernels
  */
 SEXP C_forceatlas2_large(SEXP n_, SEXP from_, SEXP to_, SEXP w_, SEXP pos_,
@@ -849,9 +904,9 @@ SEXP C_forceatlas2_large(SEXP n_, SEXP from_, SEXP to_, SEXP w_, SEXP pos_,
     if (!isReal(size_) || LENGTH(size_) != n) error("invalid node sizes");
     if (!isLogical(fixed_) || LENGTH(fixed_) != n)
         error("invalid 'fixed' vector");
-    if (!isReal(dpar_) || LENGTH(dpar_) != 4) error("invalid parameters");
+    if (!isReal(dpar_) || LENGTH(dpar_) != 5) error("invalid parameters");
     if (!isLogical(flags_) || LENGTH(flags_) != 4) error("invalid flags");
-    if (!isInteger(gpu_) || LENGTH(gpu_) != 3) error("invalid GPU settings");
+    if (!isInteger(gpu_) || LENGTH(gpu_) != 4) error("invalid GPU settings");
     if (!isString(source_) || LENGTH(source_) != 1)
         error("invalid kernel source");
     if (iterations == NA_INTEGER || iterations < 0)
@@ -920,6 +975,13 @@ SEXP C_forceatlas2_large(SEXP n_, SEXP from_, SEXP to_, SEXP w_, SEXP pos_,
     p.linlog = LOGICAL(flags_)[1];
     p.adjust = LOGICAL(flags_)[3];
     p.iterations = iterations;
+    p.rebuild = INTEGER(gpu_)[3] > 0 ? INTEGER(gpu_)[3] : 1;
+    fa2_stop stop;
+    memset(&stop, 0, sizeof(stop));
+    stop.tol = REAL(dpar_)[4];
+    stop.history = (double *) R_alloc(iterations / FA2_CHECK_EVERY + 1,
+                                      sizeof(double));
+    p.stop = &stop;
     p.device = INTEGER(gpu_)[0];
     p.use_double = INTEGER(gpu_)[1] != 0;
     p.profile = INTEGER(gpu_)[2] != 0;
@@ -941,6 +1003,7 @@ SEXP C_forceatlas2_large(SEXP n_, SEXP from_, SEXP to_, SEXP w_, SEXP pos_,
     }
     setAttrib(times, R_NamesSymbol, names);
     setAttrib(ans, install("timings"), times);
+    set_convergence(ans, p.iterations_done, &stop);
 
     UNPROTECT(3);
     return ans;

@@ -91,6 +91,31 @@ void fa2_gpu_shutdown(void);
 double fa2_now(void);
 
 /* ------------------------------------------------------------------------ */
+/* Automatic stopping (forceatlas2.c)                                       */
+/* ------------------------------------------------------------------------ */
+
+/* Every FA2_CHECK_EVERY iterations, the movement of the last iteration (root
+ * mean square displacement of the nodes, divided by the root mean square
+ * distance of the nodes to their centre) is compared with the tolerance; the
+ * layout stops once it has been below it FA2_PATIENCE checks in a row. */
+#define FA2_CHECK_EVERY 10
+#define FA2_PATIENCE 3
+
+typedef struct {
+    double tol;       /* 0: never stop before the last iteration */
+    int below;        /* consecutive checks below the tolerance */
+    int nchecks;
+    double *history;  /* the movement at each check */
+} fa2_stop;
+
+/* Movement from the sums over the nodes of the squared displacements (sm),
+ * of the coordinates (sx, sy) and of their squares (sq). */
+double fa2_movement(double n, double sm, double sx, double sy, double sq);
+
+/* Record the movement of a check; returns 1 when the layout should stop. */
+int fa2_stop_check(fa2_stop *st, double movement);
+
+/* ------------------------------------------------------------------------ */
 /* All-GPU layout (gpu_full.c)                                              */
 /* ------------------------------------------------------------------------ */
 
@@ -108,6 +133,9 @@ typedef struct {
     double scaling, gravity, theta, jitter_tolerance;
     int strong, linlog, adjust;
     int iterations;
+    int rebuild; /* the tree is rebuilt every `rebuild` iterations */
+    fa2_stop *stop;      /* automatic stopping */
+    int iterations_done; /* output */
     int device, use_double;
     int profile;                /* measure the time spent in each phase */
     const char *source;         /* source of the OpenCL kernels */
@@ -128,7 +156,7 @@ enum {
 /* Run the layout. `pos` holds the x then the y coordinates of the nodes, and
  * receives the result; `times` (FA2_FULL_NTIMES values) the time spent, in
  * seconds. Returns 0 on success. */
-int fa2_full_run(const fa2_full_params *p, double *pos, double *times);
+int fa2_full_run(fa2_full_params *p, double *pos, double *times);
 
 /* Adaptive global speed of ForceAtlas2 (forceatlas2.c): update the speed
  * from the total swinging and the total traction of the nodes. */

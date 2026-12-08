@@ -59,6 +59,20 @@
 #' layouts. For a given starting point, the result is deterministic and does
 #' not depend on the number of threads.
 #'
+#' **Stopping automatically.** By default, all the `iterations` are run. With
+#' `stop_tolerance`, `iterations` becomes a maximum: every 10 iterations, the
+#' movement of the last iteration is measured (the root mean square
+#' displacement of the nodes, relative to the size of the layout, i.e. the
+#' root mean square distance of the nodes to their centre), and the layout
+#' stops once it has been below `stop_tolerance` three times in a row.
+#' `stop_tolerance = 0.001` gives a settled layout (communities no longer
+#' improve much) and is a good default; use 0.0005 for a more polished one.
+#' The matrix returned by the `layout_*()` functions then has two attributes:
+#' `"iterations"`, the number of iterations run, and `"movement"`, the
+#' movement measured every 10 iterations. Stopping does not change the
+#' computation: the result is the one that `iterations = attr(xy,
+#' "iterations")` gives.
+#'
 #' @param graph A [tidygraph::tbl_graph] or an igraph graph.
 #' @param iterations Number of iterations to run. Large graphs may need more
 #'   iterations to settle, or fewer if you only want a rough layout quickly.
@@ -70,8 +84,11 @@
 #' @param strong_gravity If `TRUE`, gravity grows with the distance to the
 #'   centre, which gives much more compact layouts.
 #' @param linlog If `TRUE`, use a logarithmic attraction force (Noack's LinLog
-#'   energy model), which makes clusters tighter. The layout is then much
-#'   smaller: you will usually want to change `scaling_ratio` as well.
+#'   energy model), which separates communities much more clearly. The layout
+#'   is then much larger than in the default mode. When the layout starts from
+#'   random positions (`init = NULL`), its first 30 iterations use the usual
+#'   linear attraction, which groups neighbouring nodes much faster: LinLog
+#'   then needs about half as many iterations.
 #' @param dissuade_hubs If `TRUE`, the attraction along an edge is divided by
 #'   the mass of its source node, which pushes hubs to the periphery and
 #'   favours authorities (nodes with a high indegree) in the centre.
@@ -108,9 +125,13 @@
 #'   nodes, as Gephi does.
 #' @param theta Precision of the Barnes-Hut approximation: smaller values are
 #'   more precise and slower.
-#' @param threads Number of threads to use for the repulsion. This has no
-#'   effect if the package was compiled without OpenMP support (the default
-#'   toolchain on macOS), in which case a single thread is used.
+#' @param threads Number of threads to use. This has no effect if the
+#'   package was compiled without OpenMP support (the default toolchain on
+#'   macOS), in which case a single thread is used.
+#' @param stop_tolerance `NULL` (the default) to run all the `iterations`, or a
+#'   positive number to stop as soon as the layout has settled, `iterations`
+#'   being then a maximum: see "Stopping automatically" below. 0.001 is a
+#'   good value.
 #'
 #' @seealso [forceatlas2_gpu()] and [forceatlas2_large()] to compute the
 #'   layout on a graphics card.
@@ -138,8 +159,10 @@
 #' head(xy)
 #' plot(g, layout = xy, vertex.size = 6, vertex.label = NA)
 #'
-#' # Tighter clusters
-#' xy <- layout_forceatlas2(g, linlog = TRUE, gravity = 0.1)
+#' # Communities more clearly separated, stopping once the layout has settled
+#' xy <- layout_forceatlas2(g, iterations = 3000, linlog = TRUE,
+#'                          stop_tolerance = 0.001)
+#' attr(xy, "iterations")
 #'
 #' if (requireNamespace("tidygraph", quietly = TRUE)) {
 #'   # Coordinates added to the node table of a tidy graph
@@ -160,7 +183,8 @@ forceatlas2 <- function(graph, iterations = 1000, scaling_ratio = NULL,
                         edge_weight_influence = 1, normalize_weights = FALSE,
                         invert_weights = FALSE, init = NULL, fixed = NULL,
                         jitter_tolerance = 1, barnes_hut = NULL, theta = 1.2,
-                        threads = 1, coords = c("x", "y")) {
+                        threads = 1, stop_tolerance = NULL,
+                        coords = c("x", "y")) {
   coords <- check_coords(coords)
   xy <- layout_forceatlas2(
     graph, iterations = iterations, scaling_ratio = scaling_ratio,
@@ -170,7 +194,7 @@ forceatlas2 <- function(graph, iterations = 1000, scaling_ratio = NULL,
     edge_weight_influence = edge_weight_influence,
     normalize_weights = normalize_weights, invert_weights = invert_weights,
     init = init, fixed = fixed, jitter_tolerance = jitter_tolerance,
-    barnes_hut = barnes_hut, theta = theta, threads = threads
+    barnes_hut = barnes_hut, theta = theta, stop_tolerance = stop_tolerance, threads = threads
   )
   set_coords(graph, xy, coords)
 }
@@ -187,7 +211,8 @@ layout_forceatlas2 <- function(graph, iterations = 1000, scaling_ratio = NULL,
                                normalize_weights = FALSE,
                                invert_weights = FALSE, init = NULL,
                                fixed = NULL, jitter_tolerance = 1,
-                               barnes_hut = NULL, theta = 1.2, threads = 1) {
+                               barnes_hut = NULL, theta = 1.2, threads = 1,
+                               stop_tolerance = NULL) {
   fa2_layout(
     graph, iterations = iterations, scaling_ratio = scaling_ratio,
     gravity = gravity, strong_gravity = strong_gravity, linlog = linlog,
@@ -196,7 +221,7 @@ layout_forceatlas2 <- function(graph, iterations = 1000, scaling_ratio = NULL,
     edge_weight_influence = edge_weight_influence,
     normalize_weights = normalize_weights, invert_weights = invert_weights,
     init = init, fixed = fixed, jitter_tolerance = jitter_tolerance,
-    barnes_hut = barnes_hut, theta = theta, threads = threads
+    barnes_hut = barnes_hut, theta = theta, stop_tolerance = stop_tolerance, threads = threads
   )
 }
 
@@ -207,7 +232,7 @@ fa2_layout <- function(graph, iterations, scaling_ratio, gravity,
                        node_size, weights, edge_weight_influence,
                        normalize_weights, invert_weights, init, fixed,
                        jitter_tolerance, barnes_hut, theta, threads = 1,
-                       gpu = NULL) {
+                       stop_tolerance = NULL, gpu = NULL) {
   if (!igraph::is_igraph(graph)) {
     stop("`graph` must be a tbl_graph or an igraph object, not an object of ",
          "class <", class(graph)[1L], ">.", call. = FALSE)
@@ -222,6 +247,10 @@ fa2_layout <- function(graph, iterations, scaling_ratio, gravity,
   jitter_tolerance <- check_number(jitter_tolerance, "jitter_tolerance",
                                    min = 0, strict = TRUE)
   theta <- check_number(theta, "theta", min = 0)
+  if (!is.null(stop_tolerance)) {
+    stop_tolerance <- check_number(stop_tolerance, "stop_tolerance", min = 0,
+                                   strict = TRUE)
+  }
   threads <- check_number(threads, "threads", min = 1, whole = TRUE)
   strong_gravity <- check_flag(strong_gravity, "strong_gravity")
   linlog <- check_flag(linlog, "linlog")
@@ -274,46 +303,61 @@ fa2_layout <- function(graph, iterations, scaling_ratio, gravity,
   }
 
   el <- igraph::as_edgelist(graph, names = FALSE)
-
   timings <- isTRUE(getOption("forceatlas2r.timings"))
-  if (isTRUE(gpu$full)) {
-    xy <- .Call(
-      C_forceatlas2_large,
-      as.integer(n),
-      as.integer(el[, 1L] - 1),
-      as.integer(el[, 2L] - 1),
-      as.double(w),
-      pos,
-      as.double(size),
-      fixed,
-      as.integer(iterations),
-      as.double(c(scaling_ratio, gravity, jitter_tolerance, theta)),
-      c(strong_gravity, linlog, dissuade_hubs, prevent_overlap),
-      c(gpu_settings, as.integer(timings)),
-      pipeline_source()
-    )
-  } else {
-    xy <- .Call(
-      C_forceatlas2,
-      as.integer(n),
-      as.integer(el[, 1L] - 1),
-      as.integer(el[, 2L] - 1),
-      as.double(w),
-      pos,
-      as.double(size),
-      fixed,
-      as.integer(iterations),
-      as.double(c(scaling_ratio, gravity, jitter_tolerance, theta)),
-      c(strong_gravity, linlog, dissuade_hubs, prevent_overlap, barnes_hut),
-      as.integer(threads),
-      gpu_settings
-    )
+
+  run <- function(pos, iterations, linlog, tol) {
+    dpar <- as.double(c(scaling_ratio, gravity, jitter_tolerance, theta, tol))
+    if (isTRUE(gpu$full)) {
+      .Call(
+        C_forceatlas2_large,
+        as.integer(n), as.integer(el[, 1L] - 1), as.integer(el[, 2L] - 1),
+        as.double(w), pos, as.double(size), fixed, as.integer(iterations),
+        dpar, c(strong_gravity, linlog, dissuade_hubs, prevent_overlap),
+        c(gpu_settings, as.integer(timings),
+          1L),  # the tree is rebuilt at every iteration
+        pipeline_source()
+      )
+    } else {
+      .Call(
+        C_forceatlas2,
+        as.integer(n), as.integer(el[, 1L] - 1), as.integer(el[, 2L] - 1),
+        as.double(w), pos, as.double(size), fixed, as.integer(iterations),
+        dpar,
+        c(strong_gravity, linlog, dissuade_hubs, prevent_overlap, barnes_hut),
+        as.integer(threads), gpu_settings
+      )
+    }
   }
+
+  tol <- if (is.null(stop_tolerance)) 0 else stop_tolerance
+  # LinLog from random positions: the first iterations use the linear
+  # attraction, which groups the neighbours much faster (see ?forceatlas2).
+  warmup <- if (linlog && is.null(init) && iterations >= 2L * linlog_warmup &&
+                n >= 2) linlog_warmup else 0L
+  if (warmup > 0L) {
+    first <- run(pos, warmup, FALSE, 0)
+    xy <- run(matrix(as.double(first), ncol = 2L), iterations - warmup,
+              TRUE, tol)
+    attr(xy, "iterations") <- warmup + attr(xy, "iterations")
+    attr(xy, "movement") <- c(attr(first, "movement"), attr(xy, "movement"))
+    attr(xy, "timings") <- attr(first, "timings") + attr(xy, "timings")
+  } else {
+    xy <- run(pos, iterations, linlog, tol)
+  }
+
   dimnames(xy) <- NULL
-  # Where the time went: kept only on request, see ?forceatlas2_gpu.
+  # Diagnostics, kept only on request: see ?forceatlas2 and ?forceatlas2_gpu.
   if (!timings) attr(xy, "timings") <- NULL
+  if (!timings && is.null(stop_tolerance)) {
+    attr(xy, "iterations") <- NULL
+    attr(xy, "movement") <- NULL
+  }
   xy
 }
+
+# Number of iterations with linear attraction before a LinLog layout started
+# from random positions.
+linlog_warmup <- 30L
 
 # Store a layout in the node table of a graph.
 set_coords <- function(graph, xy, coords) {

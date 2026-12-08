@@ -26,6 +26,7 @@ forceatlas2_gpu(
   barnes_hut = NULL,
   theta = 1.2,
   threads = 1,
+  stop_tolerance = NULL,
   device = NULL,
   precision = c("single", "double"),
   coords = c("x", "y")
@@ -51,6 +52,7 @@ layout_forceatlas2_gpu(
   barnes_hut = NULL,
   theta = 1.2,
   threads = 1,
+  stop_tolerance = NULL,
   device = NULL,
   precision = c("single", "double")
 )
@@ -74,8 +76,11 @@ centre, which keeps disconnected components from drifting away.}
 centre, which gives much more compact layouts.}
 
 \item{linlog}{If \code{TRUE}, use a logarithmic attraction force (Noack's LinLog
-energy model), which makes clusters tighter. The layout is then much
-smaller: you will usually want to change \code{scaling_ratio} as well.}
+energy model), which separates communities much more clearly. The layout
+is then much larger than in the default mode. When the layout starts from
+random positions (\code{init = NULL}), its first 30 iterations use the usual
+linear attraction, which groups neighbouring nodes much faster: LinLog
+then needs about half as many iterations.}
 
 \item{dissuade_hubs}{If \code{TRUE}, the attraction along an edge is divided by
 the mass of its source node, which pushes hubs to the periphery and
@@ -129,6 +134,11 @@ stays on the CPU: building the Barnes-Hut tree and exchanging data with
 the card. For large graphs this is what limits the speed, so it is worth
 setting it to the number of cores of the computer. It has no effect if
 the package was compiled without OpenMP support.}
+
+\item{stop_tolerance}{\code{NULL} (the default) to run all the \code{iterations}, or a
+positive number to stop as soon as the layout has settled, \code{iterations}
+being then a maximum: see "Stopping automatically" below. 0.001 is a
+good value.}
 
 \item{device}{The device to use, as its row number in \code{gpu_devices()}.
 \code{NULL} (the default) uses the first GPU, giving priority to NVIDIA cards.}

@@ -93,7 +93,8 @@ forceatlas2_gpu <- function(graph, iterations = 1000, scaling_ratio = NULL,
                             normalize_weights = FALSE, invert_weights = FALSE,
                             init = NULL, fixed = NULL, jitter_tolerance = 1,
                             barnes_hut = NULL, theta = 1.2, threads = 1,
-                            device = NULL, precision = c("single", "double"),
+                            stop_tolerance = NULL, device = NULL,
+                            precision = c("single", "double"),
                             coords = c("x", "y")) {
   coords <- check_coords(coords)
   xy <- layout_forceatlas2_gpu(
@@ -104,7 +105,7 @@ forceatlas2_gpu <- function(graph, iterations = 1000, scaling_ratio = NULL,
     edge_weight_influence = edge_weight_influence,
     normalize_weights = normalize_weights, invert_weights = invert_weights,
     init = init, fixed = fixed, jitter_tolerance = jitter_tolerance,
-    barnes_hut = barnes_hut, theta = theta, threads = threads,
+    barnes_hut = barnes_hut, theta = theta, stop_tolerance = stop_tolerance, threads = threads,
     device = device, precision = precision
   )
   set_coords(graph, xy, coords)
@@ -122,7 +123,8 @@ layout_forceatlas2_gpu <- function(graph, iterations = 1000,
                                    invert_weights = FALSE, init = NULL,
                                    fixed = NULL, jitter_tolerance = 1,
                                    barnes_hut = NULL, theta = 1.2,
-                                   threads = 1, device = NULL,
+                                   threads = 1, stop_tolerance = NULL,
+                                   device = NULL,
                                    precision = c("single", "double")) {
   precision <- match.arg(precision)
   fa2_layout(
@@ -133,7 +135,7 @@ layout_forceatlas2_gpu <- function(graph, iterations = 1000,
     edge_weight_influence = edge_weight_influence,
     normalize_weights = normalize_weights, invert_weights = invert_weights,
     init = init, fixed = fixed, jitter_tolerance = jitter_tolerance,
-    barnes_hut = barnes_hut, theta = theta, threads = threads,
+    barnes_hut = barnes_hut, theta = theta, stop_tolerance = stop_tolerance, threads = threads,
     gpu = list(device = device, precision = precision)
   )
 }
