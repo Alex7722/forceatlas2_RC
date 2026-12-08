@@ -39,13 +39,13 @@ test_that("in double precision the GPU gives the same layout as the CPU", {
   w <- stats::runif(igraph::ecount(g), 0.2, 3)
   size <- stats::runif(400, 0.5, 4)
 
-  compare <- function(...) {
+  compare <- function(..., tolerance = 1e-9) {
     for (bh in c(FALSE, TRUE)) {
       expect_equal(
         layout_forceatlas2_gpu(g, 10, init = pos, barnes_hut = bh, device = dev,
                                precision = "double", ...),
         layout_forceatlas2(g, 10, init = pos, barnes_hut = bh, ...),
-        tolerance = 1e-9
+        tolerance = tolerance
       )
     }
   }
@@ -53,7 +53,10 @@ test_that("in double precision the GPU gives the same layout as the CPU", {
   compare(theta = 0.5, scaling_ratio = 5, gravity = 3)
   compare(linlog = TRUE, dissuade_hubs = TRUE, strong_gravity = TRUE)
   compare(weights = w, edge_weight_influence = 0.5)
-  compare(prevent_overlap = TRUE, node_size = size)
+  # With overlap prevention the force changes abruptly when two nodes touch,
+  # so a difference in the last bit of a square root (between OpenCL drivers
+  # and processors) can be amplified over the iterations.
+  compare(prevent_overlap = TRUE, node_size = size, tolerance = 1e-5)
   compare(fixed = rep(c(TRUE, FALSE), 200))
 })
 
