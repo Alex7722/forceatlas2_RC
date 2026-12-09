@@ -55,7 +55,7 @@ test_that("every option agrees with the reference implementation", {
                        node_size = size, linlog = TRUE, dissuade_hubs = TRUE,
                        weights = w),
     reference_fa2(g, pos, 10, scaling = 10, adjust = TRUE, size = size,
-                  linlog = TRUE, outbound = TRUE, w = w),
+                  linlog = TRUE, outbound = TRUE, w = w / mean(w)),
     tolerance = 1e-8
   )
 })

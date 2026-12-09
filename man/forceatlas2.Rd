@@ -73,7 +73,8 @@ energy model), which separates communities much more clearly. The layout
 is then much larger than in the default mode. When the layout starts from
 random positions (\code{init = NULL}), its first 30 iterations use the usual
 linear attraction, which groups neighbouring nodes much faster: LinLog
-then needs about half as many iterations.}
+then needs about half as many iterations. In LinLog mode the edge
+weights are rescaled to a mean of 1 (see Details).}
 
 \item{dissuade_hubs}{If \code{TRUE}, the attraction along an edge is divided by
 the mass of its source node, which pushes hubs to the periphery and
@@ -192,6 +193,14 @@ here the number of \code{iterations} is fixed in advance. And with the
 Barnes-Hut approximation, Gephi counts the repulsion between nearby nodes
 twice; this implementation counts it once, so that the approximation
 converges to the exact computation when \code{theta} goes to zero.
+
+In LinLog mode, the edge weights (after \code{normalize_weights},
+\code{invert_weights} and \code{edge_weight_influence}) are divided by their mean.
+The LinLog attraction only grows with the logarithm of the distance, so
+the layout depends on the unit of the weights, unlike in the default mode
+where it mostly sets the scale of the layout: with weights much smaller
+than 1 (similarities, for instance), repulsion would win everywhere and
+the layout would be a uniform disc. Gephi does not rescale the weights.
 
 The mass of a node is its degree plus one, counting every edge (edge
 weights and directions are ignored for the masses, multiple edges count

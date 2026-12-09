@@ -79,3 +79,22 @@ test_that("the warm start helps LinLog separate communities", {
   xy <- layout_forceatlas2(g, 200, linlog = TRUE)
   expect_lt(separation(xy), 0.2)
 })
+
+test_that("in LinLog mode only the relative sizes of the weights count", {
+  g <- test_graph(200)
+  pos <- start_positions(200)
+  set.seed(8)
+  w <- stats::runif(igraph::ecount(g), 0.5, 2)
+  a <- layout_forceatlas2(g, 20, init = pos, linlog = TRUE, weights = w)
+  b <- layout_forceatlas2(g, 20, init = pos, linlog = TRUE, weights = w / 1000)
+  expect_equal(a, b, tolerance = 1e-8)
+  # with weights equal to a constant, as without weights
+  expect_equal(layout_forceatlas2(g, 20, init = pos, linlog = TRUE,
+                                  weights = rep(0.01, igraph::ecount(g))),
+               layout_forceatlas2(g, 20, init = pos, linlog = TRUE),
+               tolerance = 1e-8)
+  # but not in the default mode, where they set the scale
+  expect_false(isTRUE(all.equal(
+    layout_forceatlas2(g, 20, init = pos, weights = w),
+    layout_forceatlas2(g, 20, init = pos, weights = w / 1000))))
+})

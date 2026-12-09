@@ -80,7 +80,8 @@ energy model), which separates communities much more clearly. The layout
 is then much larger than in the default mode. When the layout starts from
 random positions (\code{init = NULL}), its first 30 iterations use the usual
 linear attraction, which groups neighbouring nodes much faster: LinLog
-then needs about half as many iterations.}
+then needs about half as many iterations. In LinLog mode the edge
+weights are rescaled to a mean of 1 (see Details).}
 
 \item{dissuade_hubs}{If \code{TRUE}, the attraction along an edge is divided by
 the mass of its source node, which pushes hubs to the periphery and

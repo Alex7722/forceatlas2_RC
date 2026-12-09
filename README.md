@@ -261,6 +261,9 @@ report where the time went, in a `"timings"` attribute.
   until it settles with `stop_tolerance`.
 * LinLog layouts started from random positions begin with 30 iterations of
   linear attraction.
+* In LinLog mode, the edge weights are rescaled to a mean of 1, so that only
+  their relative sizes count (with small weights such as similarities,
+  Gephi's LinLog gives a uniform disc).
 * With the Barnes-Hut approximation, Gephi counts the repulsion between nearby
   nodes twice. This package counts it once, so that the approximation
   converges to the exact computation as `theta` decreases.

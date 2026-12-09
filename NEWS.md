@@ -1,3 +1,9 @@
+# forceatlas2r 0.4.1
+
+* In LinLog mode, the edge weights are rescaled to a mean of 1. LinLog
+  depends on the unit of the weights: with weights much smaller than 1
+  (similarities, for instance), the layout was a uniform disc.
+
 # forceatlas2r 0.4.0
 
 * New argument `stop_tolerance` in all the layout functions: the layout stops

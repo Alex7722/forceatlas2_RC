@@ -50,6 +50,14 @@
 #' twice; this implementation counts it once, so that the approximation
 #' converges to the exact computation when `theta` goes to zero.
 #'
+#' In LinLog mode, the edge weights (after `normalize_weights`,
+#' `invert_weights` and `edge_weight_influence`) are divided by their mean.
+#' The LinLog attraction only grows with the logarithm of the distance, so
+#' the layout depends on the unit of the weights, unlike in the default mode
+#' where it mostly sets the scale of the layout: with weights much smaller
+#' than 1 (similarities, for instance), repulsion would win everywhere and
+#' the layout would be a uniform disc. Gephi does not rescale the weights.
+#'
 #' The mass of a node is its degree plus one, counting every edge (edge
 #' weights and directions are ignored for the masses, multiple edges count
 #' several times). Edge directions only matter when `dissuade_hubs = TRUE`.
@@ -88,7 +96,8 @@
 #'   is then much larger than in the default mode. When the layout starts from
 #'   random positions (`init = NULL`), its first 30 iterations use the usual
 #'   linear attraction, which groups neighbouring nodes much faster: LinLog
-#'   then needs about half as many iterations.
+#'   then needs about half as many iterations. In LinLog mode the edge
+#'   weights are rescaled to a mean of 1 (see Details).
 #' @param dissuade_hubs If `TRUE`, the attraction along an edge is divided by
 #'   the mass of its source node, which pushes hubs to the periphery and
 #'   favours authorities (nodes with a high indegree) in the centre.
@@ -291,6 +300,9 @@ fa2_layout <- function(graph, iterations, scaling_ratio, gravity,
     stop("The edge weights are too large or too small to be used.",
          call. = FALSE)
   }
+  # LinLog depends on the unit of the weights (its attraction only grows with
+  # the logarithm of the distance): only their relative sizes should count.
+  if (linlog && m > 0 && mean(w) > 0) w <- w / mean(w)
 
   size <- node_values(graph, node_size, n, "node_size")
   if (any(size < 0)) stop("`node_size` must be non-negative.", call. = FALSE)
