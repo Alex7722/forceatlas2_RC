@@ -9,6 +9,9 @@
   iterations. Their results therefore differ from those of earlier versions.
 * `forceatlas2_large()`: a faster sort of the nodes on the GPU (the layouts
   are unchanged).
+* A complete example, from a generated network with communities to a 16:9
+  picture saved with ragg:
+  `system.file("examples", "community_layout.R", package = "forceatlas2r")`.
 
 # forceatlas2r 0.3.0
 

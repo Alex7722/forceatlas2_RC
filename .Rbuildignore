@@ -6,3 +6,4 @@
 ^\.gitignore$
 ^\.git$
 ^\.github$
+^man/figures$
